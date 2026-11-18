@@ -36,3 +36,7 @@ utoipa = { version = "6", features = ["axum_extras", "time", "uuid", "preserve_o
 utoipa-axum = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
