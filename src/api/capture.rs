@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::api::tasks::{NewTaskRow, clean_body, clean_title, insert_task, lock_user_lists, new_id};
+use crate::api::tasks::{NewTaskRow, check_task_limit, clean_body, clean_title, insert_task, lock_user_lists, new_id};
 use crate::app::SharedState;
 use crate::auth::CurrentUser;
 use crate::crypto::{random_token, token_hash};
@@ -216,6 +216,7 @@ async fn capture_inner(state: &SharedState, headers: &HeaderMap, body: &[u8]) ->
     let mut tx = state.pool.begin().await?;
     lock_user_lists(&mut tx, user_id).await?;
     insert_task(&mut tx, user_id, task).await?;
+    check_task_limit(&mut tx, user_id).await?;
     tx.commit().await?;
     metrics::counter!("stormcrow_tasks_created_total", "source" => "capture").increment(1);
 

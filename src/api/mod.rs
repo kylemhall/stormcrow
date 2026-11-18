@@ -32,6 +32,7 @@ pub fn router() -> OpenApiRouter<SharedState> {
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(transfer::import))
-                .layer(DefaultBodyLimit::max(transfer::MAX_UPLOAD_BYTES)),
+                .layer(DefaultBodyLimit::max(transfer::MAX_UPLOAD_BYTES))
+                .layer(tower::limit::ConcurrencyLimitLayer::new(transfer::MAX_CONCURRENT_IMPORTS)),
         )
 }

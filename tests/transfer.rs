@@ -114,3 +114,22 @@ async fn import_rejects_junk(pool: PgPool) {
     app.send(multipart_zip(&kyle, bad_fields)).await.expect(StatusCode::BAD_REQUEST);
     assert_eq!(app.call(Some(&kyle), Method::GET, "/api/v1/tasks", None).await.json(), json!([]));
 }
+
+#[sqlx::test(migrator = "stormcrow::web::MIGRATOR")]
+async fn import_refuses_links_that_could_run_script(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let kyle = app.user("Kyle").await;
+    let zip = zip_of(&[
+        ("tasks/bad.md", "---\ntitle: Bad\nzoho:\n  - url: javascript:alert(1)\n    label: Click me\n---\n"),
+        ("tasks/good.md", "---\ntitle: Good\nzoho:\n  - url: https://desk.zoho.com/x\n    label: Fine\n---\n"),
+    ]);
+    let summary = app.send(multipart_zip(&kyle, zip)).await;
+    summary.expect(StatusCode::OK);
+    let summary = summary.json();
+    assert_eq!(summary["created"], 1);
+    assert_eq!(summary["problems"][0]["file"], "bad.md");
+    assert!(summary["problems"][0]["error"].as_str().unwrap().contains("not an http, https or mailto link"));
+    let tasks = app.call(Some(&kyle), Method::GET, "/api/v1/tasks", None).await.json();
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+    assert_eq!(tasks[0]["title"], "Good");
+}

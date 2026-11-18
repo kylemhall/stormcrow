@@ -96,10 +96,15 @@ pub fn openapi_json() -> String {
 pub fn router(state: SharedState) -> Router {
     let (api, _) = api_router().split_for_parts();
     let request_id = HeaderName::from_static("x-request-id");
-    Router::new()
-        .merge(api)
-        .merge(auth::router())
-        .merge(web::router())
+    let mut routes = Router::new().merge(api).merge(auth::router()).merge(web::router());
+    if state.config.secure_cookies() {
+        // Only meaningful, and only safe to promise, when the public address is https
+        routes = routes.layer(SetResponseHeaderLayer::if_not_present(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        ));
+    }
+    routes
         .layer(middleware::from_fn(record_metrics))
         .layer(middleware::from_fn_with_state(state.clone(), auth::csrf_guard))
         .layer(SetResponseHeaderLayer::if_not_present(

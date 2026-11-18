@@ -277,3 +277,68 @@ async fn health(pool: PgPool) {
     sqlx::query("DELETE FROM _sqlx_migrations").execute(&pool).await.unwrap();
     app.call(None, Method::GET, "/readyz", None).await.expect(StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[sqlx::test(migrator = "stormcrow::web::MIGRATOR")]
+async fn links_must_be_web_or_email_addresses(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let kyle = app.user("Kyle").await;
+    let link = |url: &str| json!({"title": "t", "fields": {"zoho": [{"url": url, "label": "x"}]}});
+    for bad in ["javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,x", "//example.com", "file:///etc/passwd"]
+    {
+        let refused = app.call(Some(&kyle), Method::POST, "/api/v1/tasks", Some(link(bad))).await;
+        refused.expect(StatusCode::BAD_REQUEST);
+    }
+    let created = app.call(Some(&kyle), Method::POST, "/api/v1/tasks", Some(link("HTTPS://desk.zoho.com/x"))).await;
+    created.expect(StatusCode::CREATED);
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    let patch = json!({"fields": {"zoho": [{"url": "javascript:alert(1)"}]}});
+    app.call_with(
+        Some(&kyle),
+        Method::PATCH,
+        &format!("/api/v1/tasks/{id}"),
+        Some(patch),
+        &[(stormcrow::auth::CSRF_HEADER, "1"), ("if-match", "1")],
+    )
+    .await
+    .expect(StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrator = "stormcrow::web::MIGRATOR")]
+async fn lists_have_a_size_limit(pool: PgPool) {
+    let app = TestApp::new(pool.clone());
+    let kyle = app.user("Kyle").await;
+    let liz = app.user("Liz").await;
+    sqlx::query(
+        "INSERT INTO tasks (user_id, id, title, status, priority_set_at, sort_order, created_at, updated_at)
+         SELECT $1, 'filler-' || n, 'filler', 'done', now(), n, now(), now() FROM generate_series(1, $2) n",
+    )
+    .bind(kyle.id)
+    .bind(stormcrow::api::tasks::MAX_TASKS_PER_USER as i32)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let full = app.call(Some(&kyle), Method::POST, "/api/v1/tasks", Some(json!({"title": "one more"}))).await;
+    full.expect(StatusCode::BAD_REQUEST);
+    let sent = json!({"recipient_id": kyle.id, "title": "for you"});
+    app.call(Some(&liz), Method::POST, "/api/v1/submissions", Some(sent)).await.expect(StatusCode::BAD_REQUEST);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE user_id = $1")
+        .bind(kyle.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, stormcrow::api::tasks::MAX_TASKS_PER_USER, "nothing was added past the limit");
+    let sent: i64 = sqlx::query_scalar("SELECT count(*) FROM submissions").fetch_one(&pool).await.unwrap();
+    assert_eq!(sent, 0, "a refused submission leaves nothing in Sent");
+}
+
+#[sqlx::test(migrator = "stormcrow::web::MIGRATOR")]
+async fn https_deployments_send_hsts(pool: PgPool) {
+    let plain = TestApp::new(pool.clone());
+    assert!(!plain.call(None, Method::GET, "/livez", None).await.headers.contains_key("strict-transport-security"));
+    let mut config = common::test_config();
+    config.public_url = "https://stormcrow.example.org/".parse().unwrap();
+    let secure = TestApp::with_config(pool, config);
+    let live = secure.call(None, Method::GET, "/livez", None).await;
+    assert_eq!(live.headers["strict-transport-security"], "max-age=31536000");
+}

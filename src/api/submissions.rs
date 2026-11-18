@@ -11,7 +11,9 @@ use time::OffsetDateTime;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::api::tasks::{NewTaskRow, Person, clean_body, clean_title, insert_task, lock_user_lists, new_id};
+use crate::api::tasks::{
+    NewTaskRow, Person, check_task_limit, clean_body, clean_title, insert_task, lock_user_lists, new_id,
+};
 use crate::app::SharedState;
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult, ErrorBody};
@@ -122,6 +124,7 @@ pub async fn create_submission(
     task.priority = input.priority;
     task.submission_id = Some(submission_id);
     insert_task(&mut tx, input.recipient_id, task).await?;
+    check_task_limit(&mut tx, input.recipient_id).await?;
 
     let item: SentItem = sqlx::query_as(AssertSqlSafe(format!("{SENT_SELECT} WHERE s.id = $1")))
         .bind(submission_id)

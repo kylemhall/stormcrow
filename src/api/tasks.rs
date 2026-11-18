@@ -18,10 +18,11 @@ use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult, ErrorBody, StaleBody};
 use crate::model::{FieldMap, Priority, Status};
 use crate::order::{STEP, between};
-use crate::taskfile::{compact_fields, normalize_body};
+use crate::taskfile::{check_links, compact_fields, normalize_body};
 
 pub const MAX_TITLE_CHARS: usize = 500;
 pub const MAX_BODY_CHARS: usize = 100_000;
+pub const MAX_TASKS_PER_USER: i64 = 20_000;
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Person {
@@ -222,6 +223,17 @@ pub async fn insert_task(conn: &mut PgConnection, user_id: Uuid, task: NewTaskRo
     Ok(inserted.rows_affected() == 1)
 }
 
+/// Call after adding tasks, inside the same transaction: an error here rolls
+/// the additions back when they took someone past the limit.
+pub async fn check_task_limit(conn: &mut PgConnection, user_id: Uuid) -> AppResult<()> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tasks WHERE user_id = $1").bind(user_id).fetch_one(conn).await?;
+    if count > MAX_TASKS_PER_USER {
+        return Err(AppError::BadRequest(format!("a list can't hold more than {MAX_TASKS_PER_USER} tasks in all")));
+    }
+    Ok(())
+}
+
 pub fn new_id() -> String {
     ulid::Ulid::generate().to_string()
 }
@@ -308,10 +320,14 @@ pub async fn create_task(
     task.body = clean_body(&input.body)?;
     task.priority = input.priority.unwrap_or_default();
     task.fields = compact_fields(&input.fields.unwrap_or_default());
+    check_links(&task.fields).map_err(AppError::BadRequest)?;
 
     let mut tx = state.pool.begin().await?;
     lock_user_lists(&mut tx, user.id).await?;
     let created = insert_task(&mut tx, user.id, task).await?;
+    if created {
+        check_task_limit(&mut tx, user.id).await?;
+    }
     let task = fetch_task(&mut tx, user.id, &id).await?.ok_or(AppError::NotFound)?;
     tx.commit().await?;
     if created {
@@ -363,6 +379,9 @@ pub async fn update_task(
     let title = patch.title.as_deref().map(clean_title).transpose()?;
     let body = patch.body.as_deref().map(clean_body).transpose()?;
     let fields = patch.fields.as_ref().map(compact_fields);
+    if let Some(fields) = &fields {
+        check_links(fields).map_err(AppError::BadRequest)?;
+    }
 
     let mut tx = state.pool.begin().await?;
     let current: Option<(i64, Priority)> =

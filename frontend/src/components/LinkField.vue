@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import type { FieldDef, FieldValue } from '../types'
 import { fields } from '../stores'
+import { isExternalHref } from '../lib/markdown'
 import { errorMessage, notify } from '../lib/notices'
 
 const props = defineProps<{ def: FieldDef; values: FieldValue[] }>()
@@ -64,7 +65,7 @@ function onPaste(i: number, ev: ClipboardEvent) {
         :placeholder="resolving[i] ? 'Resolving…' : 'Label'"
         @input="setAt(i, { label: ($event.target as HTMLInputElement).value })"
       />
-      <a v-if="v.url" :href="v.url" class="open" title="Open in your browser">↗</a>
+      <a v-if="isExternalHref(v.url)" :href="v.url" class="open" title="Open in your browser">↗</a>
       <button class="icon" title="Remove" @click="removeAt(i)">×</button>
     </div>
     <div v-if="def.repeatable || !values.length"><button class="subtle small" @click="add">+ Add</button></div>

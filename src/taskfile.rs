@@ -231,6 +231,20 @@ pub fn compact_fields(fields: &FieldMap) -> FieldMap {
         .collect()
 }
 
+/// Refuses link values that aren't web or email addresses, so that a link
+/// from an imported file can never be a "javascript:" URL.
+pub fn check_links(fields: &FieldMap) -> Result<(), String> {
+    for (key, values) in fields {
+        for value in values.iter().filter(|value| !value.url.is_empty()) {
+            let url = value.url.to_ascii_lowercase();
+            if !["http://", "https://", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
+                return Err(format!("{key}: {:?} is not an http, https or mailto link", value.url));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn normalize_body(body: &str) -> String {
     body.replace("\r\n", "\n").trim_matches('\n').to_string()
 }

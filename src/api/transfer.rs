@@ -17,16 +17,19 @@ use zip::write::SimpleFileOptions;
 
 use crate::api::field_defs;
 use crate::api::tasks::{
-    NewTaskRow, TASK_SELECT, Task, TaskRow, clean_body, clean_title, insert_task, lock_user_lists,
+    NewTaskRow, TASK_SELECT, Task, TaskRow, check_task_limit, clean_body, clean_title, insert_task, lock_user_lists,
 };
 use crate::app::SharedState;
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult, ErrorBody};
 use crate::fields;
 use crate::model::FieldDef;
-use crate::taskfile::{self, TaskFile, compact_fields};
+use crate::taskfile::{self, TaskFile, check_links, compact_fields};
 
 pub const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
+/// Each import holds its upload and the unpacked files in memory, so only
+/// this many run at once in a replica; the rest wait their turn.
+pub const MAX_CONCURRENT_IMPORTS: usize = 2;
 const MAX_ENTRIES: usize = 10_000;
 const MAX_UNPACKED_BYTES: u64 = 100 * 1024 * 1024;
 
@@ -223,6 +226,7 @@ pub async fn import(
             row.priority = parsed.priority;
             row.priority_set_at = parse_time(&parsed.priority_set);
             row.fields = compact_fields(&parsed.fields);
+            check_links(&row.fields)?;
             row.extra = parsed.extra;
             row.created_at = parse_time(&parsed.created);
             row.updated_at = parse_time(&parsed.updated).or(row.created_at);
@@ -252,6 +256,7 @@ pub async fn import(
             skipped += 1;
         }
     }
+    check_task_limit(&mut tx, user.id).await?;
     tx.commit().await?;
     metrics::counter!("stormcrow_tasks_created_total", "source" => "import").increment(created as u64);
     Ok(Json(ImportSummary { created, skipped, fields_added, problems }))
