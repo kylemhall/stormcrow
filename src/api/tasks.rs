@@ -437,8 +437,9 @@ pub struct MoveTask {
 }
 
 /// Moves a task to a list and position. With neither neighbor given, it goes
-/// to the end of the list. Moving doesn't need If-Match, since it never
-/// overwrites content; changing lists still raises the version.
+/// to the top of the list, as a newly captured task does. Moving doesn't need
+/// If-Match, since it never overwrites content; changing lists still raises
+/// the version.
 #[utoipa::path(post, path = "/tasks/{id}/move", tag = "tasks", request_body = MoveTask,
     params(("id" = String, Path)), security(("session" = [])),
     responses((status = 200, body = Task), (status = 404, body = ErrorBody)))]
@@ -461,7 +462,7 @@ pub async fn move_task(
     let mut prev = neighbor_order(&mut tx, user.id, input.status, &id, input.after_id.as_deref()).await?;
     let mut next = neighbor_order(&mut tx, user.id, input.status, &id, input.before_id.as_deref()).await?;
     if prev.is_none() && next.is_none() {
-        prev = sqlx::query_scalar("SELECT max(sort_order) FROM tasks WHERE user_id = $1 AND status = $2 AND id <> $3")
+        next = sqlx::query_scalar("SELECT min(sort_order) FROM tasks WHERE user_id = $1 AND status = $2 AND id <> $3")
             .bind(user.id)
             .bind(input.status)
             .bind(&id)

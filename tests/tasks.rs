@@ -162,7 +162,7 @@ async fn moving_and_reordering(pool: PgPool) {
     .expect(StatusCode::OK);
     assert_eq!(inbox().await, ["A", "B", "C"]);
 
-    // Changing lists raises the version and appends to the end
+    // Changing lists raises the version and puts the task at the top
     let focus = app
         .call(Some(&kyle), Method::POST, &format!("/api/v1/tasks/{}/move", id("A")), Some(json!({"status": "focus"})))
         .await
@@ -170,11 +170,11 @@ async fn moving_and_reordering(pool: PgPool) {
     assert_eq!(focus["status"], "focus");
     assert_eq!(focus["version"], 2);
     assert_eq!(inbox().await, ["B", "C"]);
-    let to_end = app
-        .call(Some(&kyle), Method::POST, &format!("/api/v1/tasks/{}/move", id("B")), Some(json!({"status": "inbox"})))
+    let to_top = app
+        .call(Some(&kyle), Method::POST, &format!("/api/v1/tasks/{}/move", id("C")), Some(json!({"status": "inbox"})))
         .await
         .json();
-    assert_eq!(to_end["version"], 1);
+    assert_eq!(to_top["version"], 1);
     assert_eq!(inbox().await, ["C", "B"]);
 
     app.call(Some(&kyle), Method::POST, "/api/v1/tasks/nope/move", Some(json!({"status": "inbox"})))
