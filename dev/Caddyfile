@@ -1,0 +1,9 @@
+# Stands in for the production reverse proxy and load balancer: two app
+# replicas behind one address, each request to whichever is next
+:8080 {
+	reverse_proxy app1:8080 app2:8080 {
+		lb_policy round_robin
+		health_uri /readyz
+		health_interval 5s
+	}
+}

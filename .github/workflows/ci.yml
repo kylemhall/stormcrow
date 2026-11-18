@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and contract checks
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+        env:
+          POSTGRES_USER: stormcrow
+          POSTGRES_PASSWORD: stormcrow
+          POSTGRES_DB: stormcrow
+        ports: ["55432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U stormcrow" --health-interval 2s --health-timeout 3s --health-retries 20
+      oidc:
+        image: ghcr.io/navikt/mock-oauth2-server:7.0.1@sha256:eb07a0a65007c34c40c7b849592a47e6299128a514a5c6c582a53451cc6e3390
+        env:
+          SERVER_PORT: "8098"
+          JSON_CONFIG: '{"interactiveLogin": true}'
+        ports: ["8098:8098"]
+    env:
+      DATABASE_URL: postgres://stormcrow:stormcrow@localhost:55432/stormcrow
+      STORMCROW_TEST_OIDC_ISSUER: http://localhost:8098/default
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Frontend types match the OpenAPI document
+        working-directory: frontend
+        run: npm run api:types && git diff --exit-code -- src/api/schema.d.ts
+      - name: Frontend typecheck and tests
+        working-directory: frontend
+        run: npm run typecheck && npm test
+      - name: Frontend build
+        working-directory: frontend
+        run: npm run build
+
+      # rust-toolchain.toml pins the toolchain; rustup installs it on first use
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: The OpenAPI document matches the server
+        run: cargo run --quiet --locked -- openapi | diff -u openapi.json -
+      - name: Server tests
+        run: cargo test --locked
+
+  image:
+    name: Image, run as it will be deployed
+    needs: test
+    runs-on: ubuntu-24.04
+    env:
+      STORMCROW_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image once, tagged with the commit
+        run: docker build --build-arg REVISION=${{ github.sha }} -t stormcrow:${{ github.sha }} .
+      - name: Start it the way compose.yaml runs it, with two replicas
+        run: docker compose up --detach --no-build --wait --wait-timeout 120
+      - name: Smoke test through the load balancer
+        run: scripts/smoke.sh http://localhost:8080
+      - name: Logs
+        if: failure()
+        run: docker compose logs
+      - name: Stop
+        if: always()
+        run: docker compose down --volumes

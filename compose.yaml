@@ -1,0 +1,87 @@
+# Local environment: the real image, two replicas behind a load balancer,
+# PostgreSQL, and a mock OpenID Connect provider standing in for Google.
+#
+#   docker compose up --build
+#   open http://localhost:8080
+#
+# The mock provider's sign-in form lets you type any user and claims; give
+# it {"email": "you@bywatersolutions.com", "email_verified": true,
+# "hd": "bywatersolutions.com", "name": "Your Name"}.
+
+x-app: &app
+  image: stormcrow:${STORMCROW_TAG:-dev}
+  build:
+    context: .
+  read_only: true
+  restart: unless-stopped
+  stop_grace_period: 30s
+  environment: &app-env
+    DATABASE_URL: postgres://stormcrow:stormcrow@postgres:5432/stormcrow
+    PUBLIC_URL: http://localhost:8080
+    OIDC_ISSUER_URL: http://oidc.localhost:8099/default
+    OIDC_CLIENT_ID: stormcrow-dev
+    OIDC_CLIENT_SECRET: dev-only-secret
+    OIDC_REQUIRED_CLAIM: hd
+    OIDC_REQUIRED_CLAIM_VALUE: bywatersolutions.com
+    # Development only; production gets its own from a secret store
+    ENCRYPTION_KEY: ZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYnl0ZXMtbG8=
+    TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+    LOG_LEVEL: info
+  depends_on:
+    postgres:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:18@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    environment:
+      POSTGRES_USER: stormcrow
+      POSTGRES_PASSWORD: stormcrow
+      POSTGRES_DB: stormcrow
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "stormcrow"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # The browser and the app must both reach the provider at the same issuer
+  # URL; *.localhost resolves to this machine in Chrome and Firefox, and to
+  # this container inside the compose network
+  oidc:
+    image: ghcr.io/navikt/mock-oauth2-server:7.0.1@sha256:eb07a0a65007c34c40c7b849592a47e6299128a514a5c6c582a53451cc6e3390
+    environment:
+      SERVER_PORT: "8099"
+      JSON_CONFIG: '{"interactiveLogin": true}'
+    ports:
+      - "8099:8099"
+    networks:
+      default:
+        aliases: [oidc.localhost]
+
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app1:
+    <<: *app
+  app2:
+    <<: *app
+
+  proxy:
+    image: caddy:2.10@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb
+    volumes:
+      - ./dev/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "8080:8080"
+    depends_on: [app1, app2]
+
+volumes:
+  postgres:
