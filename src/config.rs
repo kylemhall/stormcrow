@@ -25,6 +25,7 @@ pub struct Config {
     pub siri_shortcut_url: Option<String>,
     pub session_idle: Duration,
     pub session_max: Duration,
+    pub session_recheck: Duration,
 }
 
 impl Config {
@@ -125,6 +126,14 @@ pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Config, Ve
         30
     });
 
+    let session_recheck_minutes = number("SESSION_RECHECK_MINUTES", 60).unwrap_or_else(|e| {
+        fail(e);
+        60
+    });
+    if session_recheck_minutes == 0 {
+        fail("SESSION_RECHECK_MINUTES must be at least 1".into());
+    }
+
     let public_url = match Url::parse(&public_url_raw) {
         Ok(url) if matches!(url.scheme(), "http" | "https") && url.path() == "/" => Some(url),
         Ok(_) => {
@@ -189,6 +198,7 @@ pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Config, Ve
         siri_shortcut_url,
         session_idle: Duration::from_secs(session_idle_days * 86_400),
         session_max: Duration::from_secs(session_max_days * 86_400),
+        session_recheck: Duration::from_secs(session_recheck_minutes * 60),
     })
 }
 

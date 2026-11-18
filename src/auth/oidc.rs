@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
+use openidconnect::core::{CoreAuthPrompt, CoreAuthenticationFlow, CoreClient, CoreIdToken, CoreProviderMetadata};
 use openidconnect::{
-    AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
-    RedirectUrl, Scope, TokenResponse,
+    AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
+    PkceCodeVerifier, RedirectUrl, RefreshToken, RequestTokenError, Scope, TokenResponse,
 };
 use serde_json::Value;
 use sqlx::PgPool;
@@ -40,6 +40,34 @@ pub struct Identity {
     pub email: String,
     pub name: String,
     pub return_to: String,
+    /// Lets the server ask the provider again later whether this person is
+    /// still allowed in. Providers don't send one with every sign-in.
+    pub refresh_token: Option<String>,
+    /// Whether this attempt already asked the provider for fresh consent.
+    pub consent: bool,
+}
+
+/// What the provider said when asked again about someone already signed in.
+pub struct Rechecked {
+    /// None when the provider renewed the token without a new ID token.
+    pub profile: Option<Profile>,
+    pub refresh_token: Option<String>,
+}
+
+pub struct Profile {
+    pub subject: String,
+    pub email: String,
+    pub name: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RecheckError {
+    /// The provider answered, and no longer vouches for this person.
+    #[error("refused: {0}")]
+    Refused(String),
+    /// The provider couldn't be asked, so nothing is known either way.
+    #[error("unavailable: {0}")]
+    Unavailable(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -85,7 +113,13 @@ impl Oidc {
 
     /// Records a new sign-in attempt and returns the provider URL to send the
     /// browser to.
-    pub async fn begin(&self, pool: &PgPool, return_to: &str) -> Result<Url, SignInError> {
+    pub async fn begin(
+        &self,
+        pool: &PgPool,
+        return_to: &str,
+        browser_hash: &[u8],
+        consent: bool,
+    ) -> Result<Url, SignInError> {
         let metadata = self.metadata(false).await?;
         let client = CoreClient::from_provider_metadata(
             metadata,
@@ -105,35 +139,56 @@ impl Oidc {
             // Tells Google which account to offer; the claim is still checked on the way back
             request = request.add_extra_param("hd", self.required_claim_value.clone());
         }
+        // A refresh token is what makes the periodic re-check possible. Google
+        // has its own way of asking for one; everyone else uses the standard scope.
+        request = if self.issuer.trim_end_matches('/') == "https://accounts.google.com" {
+            request.add_extra_param("access_type", "offline")
+        } else {
+            request.add_scope(Scope::new("offline_access".into()))
+        };
+        if consent {
+            // Google only sends a refresh token again after asking for consent again
+            request = request.add_prompt(CoreAuthPrompt::Consent);
+        }
         let (url, state, nonce) = request.url();
 
         // Expired attempts are cleared here rather than by a timer, so no replica needs a background job
         sqlx::query("DELETE FROM oidc_logins WHERE expires_at < now()").execute(pool).await?;
         sqlx::query(
-            "INSERT INTO oidc_logins (state, pkce_verifier, nonce, return_to, expires_at)
-             VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))",
+            "INSERT INTO oidc_logins (state, pkce_verifier, nonce, return_to, expires_at, browser_hash, consent)
+             VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6, $7)",
         )
         .bind(state.secret())
         .bind(verifier.secret())
         .bind(nonce.secret())
         .bind(return_to)
         .bind(LOGIN_TTL_SECONDS)
+        .bind(browser_hash)
+        .bind(consent)
         .execute(pool)
         .await?;
         Ok(url)
     }
 
     /// Exchanges the code, verifies the ID token, and checks that the person
-    /// is allowed in.
-    pub async fn finish(&self, pool: &PgPool, state: &str, code: &str) -> Result<Identity, SignInError> {
+    /// is allowed in. Only the browser that began the attempt can finish it.
+    pub async fn finish(
+        &self,
+        pool: &PgPool,
+        state: &str,
+        code: &str,
+        browser_hash: &[u8],
+    ) -> Result<Identity, SignInError> {
         // Deleting the row as it is read makes each sign-in attempt single-use
-        let row: Option<(String, String, String)> = sqlx::query_as(
-            "DELETE FROM oidc_logins WHERE state = $1 AND expires_at > now() RETURNING pkce_verifier, nonce, return_to",
+        let row: Option<(String, String, String, bool)> = sqlx::query_as(
+            "DELETE FROM oidc_logins WHERE state = $1 AND browser_hash = $2 AND expires_at > now()
+             RETURNING pkce_verifier, nonce, return_to, consent",
         )
         .bind(state)
+        .bind(browser_hash)
         .fetch_optional(pool)
         .await?;
-        let (verifier, nonce, return_to) = row.ok_or(SignInError::UnknownState)?;
+        let (verifier, nonce, return_to, consent) = row.ok_or(SignInError::UnknownState)?;
         sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(pool).await?;
 
         let metadata = self.metadata(false).await?;
@@ -172,17 +227,79 @@ impl Oidc {
             }
         };
 
-        // The library has verified this exact token's signature, so its
-        // payload can be read directly for claims it doesn't model, like "hd"
-        let payload = id_token.to_string().split('.').nth(1).and_then(|p| URL_SAFE_NO_PAD.decode(p).ok());
-        let payload: Value = payload.and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null);
-        check_claims(&payload, &self.required_claim, &self.required_claim_value)?;
+        check_claims(&payload(id_token), &self.required_claim, &self.required_claim_value)?;
 
         let email = claims.email().map(|e| e.to_string()).unwrap_or_default();
         let name =
             claims.name().and_then(|name| name.get(None)).map(|name| name.to_string()).unwrap_or_else(|| email.clone());
-        Ok(Identity { subject: claims.subject().to_string(), email, name, return_to })
+        Ok(Identity {
+            subject: claims.subject().to_string(),
+            email,
+            name,
+            return_to,
+            refresh_token: token_response.refresh_token().map(|token| token.secret().clone()),
+            consent,
+        })
     }
+
+    /// Asks the provider whether a signed-in person is still allowed in, by
+    /// renewing their refresh token and checking the claims that come back.
+    /// A provider refuses the renewal once the account is suspended or deleted.
+    pub async fn recheck(&self, refresh_token: &str) -> Result<Rechecked, RecheckError> {
+        let unavailable = |e: String| RecheckError::Unavailable(e);
+        let metadata = self.metadata(false).await.map_err(|e| unavailable(e.to_string()))?;
+        let client = CoreClient::from_provider_metadata(
+            metadata,
+            ClientId::new(self.client_id.clone()),
+            Some(ClientSecret::new(self.client_secret.clone())),
+        );
+        let token_response = client
+            .exchange_refresh_token(&RefreshToken::new(refresh_token.to_string()))
+            .map_err(|e| unavailable(e.to_string()))?
+            .request_async(&self.http)
+            .await
+            .map_err(|e| match e {
+                // The provider understood the request and said no, as it does for a suspended account
+                RequestTokenError::ServerResponse(response) => RecheckError::Refused(response.to_string()),
+                other => unavailable(format!("token renewal: {other}")),
+            })?;
+        let refresh_token = token_response.refresh_token().map(|token| token.secret().clone());
+        let Some(id_token) = token_response.id_token() else {
+            return Ok(Rechecked { profile: None, refresh_token });
+        };
+
+        // A renewed ID token carries no nonce, so there is none to compare
+        let no_nonce = |_: Option<&Nonce>| Ok(());
+        let claims = match id_token.claims(&client.id_token_verifier(), no_nonce) {
+            Ok(claims) => claims.clone(),
+            Err(_) => {
+                let metadata = self.metadata(true).await.map_err(|e| unavailable(e.to_string()))?;
+                let client = CoreClient::from_provider_metadata(
+                    metadata,
+                    ClientId::new(self.client_id.clone()),
+                    Some(ClientSecret::new(self.client_secret.clone())),
+                );
+                id_token
+                    .claims(&client.id_token_verifier(), no_nonce)
+                    .map_err(|e| unavailable(format!("ID token: {e}")))?
+                    .clone()
+            }
+        };
+        check_claims(&payload(id_token), &self.required_claim, &self.required_claim_value)
+            .map_err(|e| RecheckError::Refused(e.to_string()))?;
+
+        let email = claims.email().map(|e| e.to_string()).unwrap_or_default();
+        let name =
+            claims.name().and_then(|name| name.get(None)).map(|name| name.to_string()).unwrap_or_else(|| email.clone());
+        Ok(Rechecked { profile: Some(Profile { subject: claims.subject().to_string(), email, name }), refresh_token })
+    }
+}
+
+/// The claims of an ID token whose signature the library has already
+/// verified, including ones it doesn't model, like "hd".
+fn payload(id_token: &CoreIdToken) -> Value {
+    let payload = id_token.to_string().split('.').nth(1).and_then(|p| URL_SAFE_NO_PAD.decode(p).ok());
+    payload.and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null)
 }
 
 /// Lets a person in only with a verified email and the required claim, such

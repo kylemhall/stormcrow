@@ -103,6 +103,7 @@ The server checks all of them at startup and lists every problem at once.
 | `TRUSTED_PROXIES` | no | CIDRs whose `X-Forwarded-For` is believed when logging client addresses |
 | `SIRI_SHORTCUT_URL` | no | The shared Siri Shortcut's iCloud link, shown in Settings |
 | `SESSION_IDLE_DAYS`, `SESSION_MAX_DAYS` | no | Session lifetime. Defaults 14 and 30. |
+| `SESSION_RECHECK_MINUTES` | no | How often the identity provider is asked whether each person is still allowed in. Default 60. |
 | `DATABASE_MAX_CONNECTIONS` | no | Default 10 per replica |
 | `LOG_LEVEL` | no | Default `info` |
 
@@ -120,7 +121,8 @@ environment to the next.
   balancer. Sessions, sign-ins in progress and rate limits all live in
   PostgreSQL.
 - **TLS** ends at your reverse proxy. The app speaks plain HTTP on `PORT` and
-  builds cookies and redirects from `PUBLIC_URL`.
+  builds cookies and redirects from `PUBLIC_URL`. When `PUBLIC_URL` is https
+  it sends `Strict-Transport-Security` itself.
 - **Health:** `GET /livez` says the process is up. `GET /readyz` says the
   database answers and the schema is current; route traffic on this one.
 - **Shutdown:** on SIGTERM the app stops accepting connections, lets
@@ -149,6 +151,23 @@ Stormcrow asks Google to offer only ByWater accounts. It doesn't rely on
 that, though: it lets someone in only if the verified ID token says
 `hd: bywatersolutions.com` and `email_verified: true`. People are identified
 by Google's stable `sub` claim, so a renamed account keeps its lists.
+
+### When someone leaves
+
+Nothing needs doing in Stormcrow. Every `SESSION_RECHECK_MINUTES` it asks the
+provider again about each person who is using it, by renewing the refresh
+token it was given at sign-in and checking the same claims. Once Google
+refuses, because the account is suspended or deleted or no longer in the
+domain, that person is signed out everywhere and their capture tokens stop
+working. Their lists are kept, and come back if they can sign in again.
+
+If the provider can't be reached, people already signed in carry on for up to
+24 hours, then are turned away until it answers. Refresh tokens are stored
+encrypted with `ENCRYPTION_KEY`.
+
+Google only hands out a refresh token when asked for offline access, which
+Stormcrow does. If a sign-in comes back without one, Stormcrow sends the
+person round once more through Google's consent screen to get it.
 
 ## Using it
 
@@ -234,4 +253,4 @@ Stormcrow follows Kevin Hoffman's *Beyond the Twelve-Factor App*:
 | Stateless processes | Everything is in PostgreSQL. Each replica caches Zoho access tokens in memory, which only saves calls. |
 | Concurrency | Scale by adding replicas |
 | Telemetry | Health endpoints, request metrics, and counters for captures, sends and sign-ins. No tracing yet. |
-| Authentication and authorization | OIDC sign-in limited by a verified claim; every query is scoped to the signed-in user; capture tokens can only capture |
+| Authentication and authorization | OIDC sign-in limited by a verified claim and re-checked with the provider every hour; every query is scoped to the signed-in user; capture tokens can only capture |

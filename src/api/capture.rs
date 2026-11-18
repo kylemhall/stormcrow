@@ -182,12 +182,17 @@ async fn capture_inner(state: &SharedState, headers: &HeaderMap, body: &[u8]) ->
         .map(str::trim)
         .filter(|token| token.starts_with(TOKEN_PREFIX))
         .ok_or(AppError::Unauthorized)?;
-    let row: Option<(Uuid, Uuid)> =
-        sqlx::query_as("UPDATE api_tokens SET last_used_at = now() WHERE token_hash = $1 RETURNING id, user_id")
-            .bind(token_hash(token))
-            .fetch_optional(&state.pool)
-            .await?;
-    let (token_id, user_id) = row.ok_or(AppError::Unauthorized)?;
+    let row: Option<(Uuid, Uuid, OffsetDateTime)> = sqlx::query_as(
+        "UPDATE api_tokens t SET last_used_at = now() FROM users u
+          WHERE t.token_hash = $1 AND u.id = t.user_id
+          RETURNING t.id, t.user_id, u.verified_at",
+    )
+    .bind(token_hash(token))
+    .fetch_optional(&state.pool)
+    .await?;
+    let (token_id, user_id, verified_at) = row.ok_or(AppError::Unauthorized)?;
+    // A token only works while its owner is still allowed to sign in
+    crate::auth::ensure_verified(state, user_id, verified_at).await?;
 
     let is_json = headers
         .get(header::CONTENT_TYPE)
