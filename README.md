@@ -13,6 +13,8 @@ their own **Inbox**, **Backlog** and **Focus**, plus **Done**.
   can then follow it under **Sent**: you see which list it is on, but none of
   their edits.
 - Siri: "Hey Siri, Add to Stormcrow" puts what you say in your Inbox.
+- Your open Zoho Desk tickets and Zoho Projects tasks can arrive in your
+  Inbox by themselves.
 - Use it in any browser, or install it as an app on a Mac, PC, iPhone, iPad
   or Android phone. It keeps working offline, and changes sync when the
   connection is back.
@@ -215,6 +217,50 @@ curl -H "Authorization: Bearer scw_..." -H "Content-Type: application/json" \
   https://stormcrow.example.org/api/v1/capture
 ```
 
+### Syncing from Zoho
+
+Stormcrow can bring in the Zoho Desk tickets and Zoho Projects tasks
+assigned to you. It only reads from Zoho and never changes anything there.
+
+1. In the [Zoho API console](https://api-console.zoho.com/), add a
+   **Self Client**. Under *Generate Code*, enter the scopes
+   `Desk.tickets.READ,Desk.basic.READ,ZohoProjects.portals.READ,ZohoProjects.tasks.READ`
+   and create a code.
+2. Swap the code for a refresh token within its time limit:
+
+   ```sh
+   curl -X POST https://accounts.zoho.com/oauth/v2/token \
+     -d grant_type=authorization_code -d client_id=... -d client_secret=... -d code=...
+   ```
+
+3. In Stormcrow's Settings, under *Zoho*, save the client ID, client secret
+   and refresh token. Then, under *Sync from Zoho*, turn on Desk tickets,
+   Projects tasks, or both.
+
+How it behaves:
+
+- Every open ticket assigned to you, in any status of the Open or On Hold
+  type, and every open project task you own arrives at the top of your
+  Inbox, with a link back to Zoho. The priority comes from Zoho: Low is
+  No rush, Medium is Soon, High is This week, and Urgent or Time sensitive
+  is Today.
+- After that the task is yours to move, reprioritize and edit. The sync
+  keeps its link label current, and its title too until you rename it.
+- When a ticket is closed, a project task completed, or either is
+  reassigned or deleted, the task moves to Done and its link says why. A
+  ticket reopened while its task is still in Done comes back to the Inbox.
+  A task you delete stays deleted.
+- Stormcrow checks at most every five minutes for each person, and only
+  while it is open on one of their devices. *Sync now* in Settings checks
+  straight away.
+- Zoho Projects identifies people by an id its API won't look up, so the
+  first sync finds you among the owners of open tasks by your email
+  address. Until you own an open task, nothing arrives from Projects. If
+  you belong to more than one portal, set the portal ID in Settings.
+
+Problems from the last sync, such as an expired token or a missing scope,
+are shown in Settings.
+
 ### Keyboard
 
 | Key | Action |
@@ -246,9 +292,9 @@ Stormcrow follows Kevin Hoffman's *Beyond the Twelve-Factor App*:
 | Configuration, credentials and code | Environment variables, with `_FILE` for secrets, all checked at startup |
 | Logs | JSON on stdout |
 | Disposability | Starts in well under a second, drains on SIGTERM, and every write is one transaction |
-| Backing services | PostgreSQL, the OIDC provider and Zoho Desk, each a configured URL |
+| Backing services | PostgreSQL, the OIDC provider, and Zoho Desk and Projects, each a configured URL |
 | Environment parity | Compose runs the real image, the same PostgreSQL major version, and a stand-in OIDC provider |
-| Administrative processes | Only `stormcrow migrate`, run once per release. The book prefers none at all; housekeeping such as clearing expired sessions happens as a side effect of ordinary requests, so nothing needs a timer. |
+| Administrative processes | Only `stormcrow migrate`, run once per release. The book prefers none at all; housekeeping such as clearing expired sessions happens as a side effect of ordinary requests, and Zoho syncs run when a client asks, so nothing needs a timer. |
 | Port binding | `PORT` |
 | Stateless processes | Everything is in PostgreSQL. Each replica caches Zoho access tokens in memory, which only saves calls. |
 | Concurrency | Scale by adding replicas |
