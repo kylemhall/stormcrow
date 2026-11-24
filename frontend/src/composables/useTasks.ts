@@ -5,7 +5,7 @@ import { mergeOnReload, type DiskChange } from '../lib/merge'
 import { errorMessage, notify } from '../lib/notices'
 import { applyPending } from '../lib/pending'
 import { newUlid } from '../lib/ulid'
-import { STATUSES, type Op, type Priority, type Status, type Task, type TaskChanges } from '../types'
+import { STATUSES, type Op, type Priority, type Status, type Task, type TaskChanges, type ZohoSyncResult } from '../types'
 
 export type SaveState = 'idle' | 'saving' | 'queued' | 'saved' | 'error'
 export type View = Status | 'sent' | 'settings'
@@ -273,7 +273,9 @@ export function createTasksStore(api: Api, cache: Cache, opts: TasksStoreOptions
     await refresh()
   }
 
-  async function refresh() {
+  // reload takes the server's copy of every task. It returns whether the
+  // server answered.
+  async function reload(): Promise<boolean> {
     if (flushing) await flushing
     let tasks: Task[]
     try {
@@ -284,7 +286,7 @@ export function createTasksStore(api: Api, cache: Cache, opts: TasksStoreOptions
       else if (isTransient(e)) state.online = false
       else state.loadError = errorMessage(e)
       state.loaded = true
-      return
+      return false
     }
     state.base = new Map(tasks.map((t) => [t.id, t]))
     await cache.replaceTasks(tasks)
@@ -301,6 +303,31 @@ export function createTasksStore(api: Api, cache: Cache, opts: TasksStoreOptions
     }
     state.loadError = ''
     state.loaded = true
+    return true
+  }
+
+  async function refresh() {
+    if (await reload()) void syncZoho()
+  }
+
+  // syncZoho asks the server to bring in Zoho work. The server decides
+  // whether a sync is due, so asking on every refresh costs little. Lists
+  // are reloaded when the sync changed anything. Only a sync the person
+  // asked for reports its failure.
+  let zohoSyncing = false
+  async function syncZoho(force = false): Promise<ZohoSyncResult | null> {
+    if (zohoSyncing && !force) return null
+    zohoSyncing = true
+    try {
+      const result = await api.zohoSync(force)
+      if (result.ran && result.created + result.updated + result.closed > 0) await reload()
+      return result
+    } catch (e) {
+      if (force) throw e
+      return null
+    } finally {
+      zohoSyncing = false
+    }
   }
 
   function setView(v: View) {
@@ -477,7 +504,7 @@ export function createTasksStore(api: Api, cache: Cache, opts: TasksStoreOptions
   }
 
   return {
-    state, all, lists, counts, pendingCount, diskChanged, saveState, init, hydrate, start, refresh, flush,
+    state, all, lists, counts, pendingCount, diskChanged, saveState, init, hydrate, start, refresh, syncZoho, flush,
     setView, select, selectRelative, create, patch, saveDraftNow, setPriority, move, remove,
     reloadDraftFromDisk, keepMine,
   }

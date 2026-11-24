@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCache, type Cache } from '../lib/cache'
 import { notices } from '../lib/notices'
 import { createFakeApi } from '../test/fakeApi'
@@ -177,6 +177,35 @@ describe('conflicts', () => {
     await store.refresh()
     expect(store.diskChanged.value).toBe('modified')
     expect(store.state.draft?.title).toBe('typing…')
+  })
+})
+
+describe('syncing Zoho', () => {
+  it('asks for a sync on refresh, and reloads the lists when it changed something', async () => {
+    server.calls.splice(0)
+    const at = '2026-11-24T12:00:00Z'
+    server.tasks.set('zoho-1', {
+      id: 'zoho-1', title: 'SIP holds', body: '', status: 'inbox', priority: 'this_week', priority_set_at: at,
+      order: 0, version: 1, created_at: at, updated_at: at, fields: {}, extra: {}, submitted_by: null,
+      submitted_at: null,
+    })
+    server.zoho.next = { ran: true, created: 1, updated: 0, closed: 0 }
+    await store.refresh()
+    await vi.waitFor(() => expect(titles()).toEqual(['SIP holds']))
+    expect(server.calls).toEqual(['listTasks', 'zohoSync', 'listTasks'])
+  })
+
+  it('does not reload after a sync that changed nothing', async () => {
+    server.calls.splice(0)
+    await store.refresh()
+    await vi.waitFor(() => expect(server.calls).toEqual(['listTasks', 'zohoSync']))
+  })
+
+  it('keeps a failed background sync quiet, but reports one the person asked for', async () => {
+    server.control.signedOut = true
+    expect(await store.syncZoho()).toBeNull()
+    expect(notices).toEqual([])
+    await expect(store.syncZoho(true)).rejects.toThrow('sign in required')
   })
 })
 

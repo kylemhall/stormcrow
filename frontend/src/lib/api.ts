@@ -2,7 +2,7 @@ import createClient from 'openapi-fetch'
 import type { paths } from '../api/schema'
 import type {
   CreatedToken, FieldDefs, ImportSummary, Me, NewSubmission, NewTaskInput, Person, ResolveResult, SentItem, Status,
-  Task, TaskChanges, TokenInfo, ZohoInput, ZohoSettings,
+  Task, TaskChanges, TokenInfo, ZohoInput, ZohoSettings, ZohoSyncResult,
 } from '../types'
 
 // The server answered with an error.
@@ -37,6 +37,8 @@ export interface Api {
   putZoho(input: ZohoInput): Promise<ZohoSettings>
   deleteZoho(): Promise<void>
   testZoho(): Promise<{ ok: boolean; error?: string | null }>
+  putZohoSync(desk: boolean, projects: boolean): Promise<ZohoSettings>
+  zohoSync(force: boolean): Promise<ZohoSyncResult>
   importZip(file: Blob): Promise<ImportSummary>
   logout(): Promise<void>
 }
@@ -97,6 +99,8 @@ export const api: Api = {
   putZoho: (input) => call(() => client.PUT('/api/v1/settings/zoho', { body: input })),
   deleteZoho: () => call(() => client.DELETE('/api/v1/settings/zoho')),
   testZoho: () => call(() => client.POST('/api/v1/settings/zoho/test')),
+  putZohoSync: (desk, projects) => call(() => client.PUT('/api/v1/settings/zoho/sync', { body: { desk, projects } })),
+  zohoSync: (force) => call(() => client.POST('/api/v1/zoho/sync', { params: { query: { force } } })),
   importZip: (file) => {
     const form = new FormData()
     form.append('file', file)

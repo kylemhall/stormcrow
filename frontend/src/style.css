@@ -294,6 +294,8 @@ kbd {
 .settings-block h3 { margin: 0 0 6px; font-size: 14px; }
 .row-inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .row-inline input { min-width: 240px; }
+.checks label { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+.error-text { color: var(--danger); }
 .form-grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: center; max-width: 640px; }
 table.defs { border-collapse: collapse; width: 100%; }
 table.defs th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 2px 6px; }

@@ -1,6 +1,6 @@
 import { ApiError, NetworkError, type Api } from '../lib/api'
 import { compareTasks } from '../lib/pending'
-import type { Task } from '../types'
+import type { Task, ZohoSyncResult } from '../types'
 
 // createFakeApi is an in-memory stand-in for the server with the same
 // version rules: a write based on an old version gets a 412 carrying the
@@ -10,6 +10,8 @@ export function createFakeApi() {
   const calls: string[] = []
   let clock = 0
   const control = { offline: false, signedOut: false }
+  // What the next Zoho sync reports; a test adds the synced tasks itself
+  const zoho: { next: ZohoSyncResult } = { next: { ran: false, created: 0, updated: 0, closed: 0 } }
   const now = () => `2026-11-18T12:00:${String(++clock).padStart(2, '0')}Z`
 
   function gate(name: string) {
@@ -96,6 +98,16 @@ export function createFakeApi() {
     },
     deleteZoho: async () => void gate('deleteZoho'),
     testZoho: async () => (gate('testZoho'), { ok: true }),
+    putZohoSync: async () => {
+      gate('putZohoSync')
+      throw new Error('not used')
+    },
+    zohoSync: async () => {
+      gate('zohoSync')
+      const result = zoho.next
+      zoho.next = { ran: false, created: 0, updated: 0, closed: 0 }
+      return result
+    },
     importZip: async () => {
       gate('importZip')
       throw new Error('not used')
@@ -109,5 +121,5 @@ export function createFakeApi() {
     Object.assign(t, changes, { version: t.version + 1 })
   }
 
-  return { api, tasks, calls, control, editElsewhere }
+  return { api, tasks, calls, control, zoho, editElsewhere }
 }
