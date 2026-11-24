@@ -189,15 +189,7 @@ impl NewTaskRow {
 pub async fn insert_task(conn: &mut PgConnection, user_id: Uuid, task: NewTaskRow) -> sqlx::Result<bool> {
     let sort_order = match task.sort_order {
         Some(order) => order,
-        None => {
-            let top: Option<i64> =
-                sqlx::query_scalar("SELECT min(sort_order) FROM tasks WHERE user_id = $1 AND status = $2")
-                    .bind(user_id)
-                    .bind(task.status)
-                    .fetch_one(&mut *conn)
-                    .await?;
-            top.map_or(STEP, |top| top.saturating_sub(STEP))
-        }
+        None => top_of_list(&mut *conn, user_id, task.status).await?,
     };
     let inserted = sqlx::query(
         "INSERT INTO tasks (user_id, id, title, body, status, priority, priority_set_at, sort_order, fields, extra,
@@ -221,6 +213,17 @@ pub async fn insert_task(conn: &mut PgConnection, user_id: Uuid, task: NewTaskRo
     .execute(conn)
     .await?;
     Ok(inserted.rows_affected() == 1)
+}
+
+/// The order that puts a task above everything else on a list. The caller
+/// must hold lock_user_lists.
+pub async fn top_of_list(conn: &mut PgConnection, user_id: Uuid, status: Status) -> sqlx::Result<i64> {
+    let top: Option<i64> = sqlx::query_scalar("SELECT min(sort_order) FROM tasks WHERE user_id = $1 AND status = $2")
+        .bind(user_id)
+        .bind(status)
+        .fetch_one(conn)
+        .await?;
+    Ok(top.map_or(STEP, |top| top.saturating_sub(STEP)))
 }
 
 /// Call after adding tasks, inside the same transaction: an error here rolls

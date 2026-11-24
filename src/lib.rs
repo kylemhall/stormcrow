@@ -14,3 +14,4 @@ pub mod taskfile;
 pub mod telemetry;
 pub mod web;
 pub mod yaml;
+pub mod zoho_sync;

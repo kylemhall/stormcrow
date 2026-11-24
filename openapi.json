@@ -1040,6 +1040,42 @@
           }
         ]
       }
+    },
+    "/api/v1/zoho/sync": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Brings your open Zoho Desk tickets and Projects tasks into your lists, if\nsyncing is on and the last sync is old enough. Clients call this as they\nrefresh, and reload the lists when anything changed.",
+        "operationId": "sync_zoho",
+        "parameters": [
+          {
+            "name": "force",
+            "in": "query",
+            "description": "Sync now unless the last sync was under 30 seconds ago, rather than\nwaiting out the usual five minutes.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZohoSyncResult"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1830,6 +1866,50 @@
           },
           "projects": {
             "type": "boolean"
+          }
+        }
+      },
+      "ZohoSyncResult": {
+        "type": "object",
+        "required": [
+          "ran",
+          "created",
+          "updated",
+          "closed"
+        ],
+        "properties": {
+          "ran": {
+            "type": "boolean",
+            "description": "False when syncing is off or the last sync was too recent."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "closed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tasks moved to Done because their Zoho item closed.",
+            "minimum": 0
+          },
+          "last_synced_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

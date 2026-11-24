@@ -331,6 +331,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/zoho/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Brings your open Zoho Desk tickets and Projects tasks into your lists, if
+         *     syncing is on and the last sync is old enough. Clients call this as they
+         *     refresh, and reload the lists when anything changed.
+         */
+        post: operations["sync_zoho"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -594,6 +615,22 @@ export interface components {
         ZohoSyncChoice: {
             desk: boolean;
             projects: boolean;
+        };
+        ZohoSyncResult: {
+            /** @description False when syncing is off or the last sync was too recent. */
+            ran: boolean;
+            /** Format: int32 */
+            created: number;
+            /** Format: int32 */
+            updated: number;
+            /**
+             * Format: int32
+             * @description Tasks moved to Done because their Zoho item closed.
+             */
+            closed: number;
+            /** Format: date-time */
+            last_synced_at?: string | null;
+            last_error?: string | null;
         };
         ZohoTest: {
             ok: boolean;
@@ -1359,6 +1396,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    sync_zoho: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Sync now unless the last sync was under 30 seconds ago, rather than
+                 *     waiting out the usual five minutes.
+                 */
+                force?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ZohoSyncResult"];
                 };
             };
         };

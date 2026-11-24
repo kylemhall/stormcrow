@@ -134,9 +134,24 @@ pub fn parse_zoho_ticket_id(url: &str) -> Option<&str> {
     ZOHO_ID_RES.iter().find_map(|re| re.captures(url).map(|m| m.get(1).unwrap().as_str()))
 }
 
-/// Labels a ticket URL as "<ticket number>: <subject>" by asking the Desk
-/// API. Access tokens are cached in this process only; losing the cache
-/// costs one extra token request, so correctness never depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZohoService {
+    Desk,
+    Projects,
+}
+
+impl ZohoService {
+    fn name(self) -> &'static str {
+        match self {
+            ZohoService::Desk => "zoho desk",
+            ZohoService::Projects => "zoho projects",
+        }
+    }
+}
+
+/// Calls Zoho Desk and Projects with each person's own credentials. Access
+/// tokens are cached in this process only; losing the cache costs one extra
+/// token request, so correctness never depends on it.
 pub struct ZohoDesk {
     http: reqwest::Client,
     tokens: Mutex<HashMap<[u8; 32], (String, Instant)>>,
@@ -147,6 +162,7 @@ impl ZohoDesk {
         ZohoDesk { http, tokens: Mutex::new(HashMap::new()) }
     }
 
+    /// Labels a ticket URL as "<ticket number>: <subject>".
     pub async fn resolve(&self, credentials: &ZohoCredentials, url: &str) -> Result<FieldValue, ResolveError> {
         let id = parse_zoho_ticket_id(url)
             .ok_or_else(|| ResolveError::NoMatch(format!("{url:?} doesn't look like a Zoho Desk ticket URL")))?;
@@ -160,7 +176,10 @@ impl ZohoDesk {
             ticket_number: String,
             subject: String,
         }
-        let ticket: Ticket = self.get(&credentials, &format!("/api/v1/tickets/{id}")).await?;
+        let ticket: Ticket = self
+            .get(&credentials, ZohoService::Desk, &format!("/api/v1/tickets/{id}"), &[])
+            .await?
+            .ok_or_else(|| ResolveError::Upstream("zoho desk: the ticket came back empty".into()))?;
         Ok(FieldValue::link(url, format!("{}: {}", ticket.ticket_number, ticket.subject)))
     }
 
@@ -173,33 +192,53 @@ impl ZohoDesk {
         self.access_token(&credentials, true).await.map(|_| ())
     }
 
-    async fn get<T: serde::de::DeserializeOwned>(
+    /// GETs a Zoho API path with the person's access token, refreshing the
+    /// token once if Zoho says it has expired. Any HTTP status is returned to
+    /// the caller, so it can tell "not found" from a failure.
+    pub async fn fetch(
         &self,
         credentials: &ZohoCredentials,
+        service: ZohoService,
         path: &str,
-    ) -> Result<T, ResolveError> {
+        query: &[(&str, &str)],
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), ResolveError> {
+        let base = match service {
+            ZohoService::Desk => &credentials.desk_url,
+            ZohoService::Projects => &credentials.projects_url,
+        };
+        let name = service.name();
         for attempt in 0..2 {
             let token = self.access_token(credentials, attempt > 0).await?;
-            let response = self
+            let mut request = self
                 .http
-                .get(format!("{}{path}", credentials.desk_url.trim_end_matches('/')))
-                .header("orgId", &credentials.org_id)
+                .get(format!("{}{path}", base.trim_end_matches('/')))
+                .query(query)
                 .header("Authorization", format!("Zoho-oauthtoken {token}"))
-                .timeout(Duration::from_secs(15))
-                .send()
-                .await
-                .map_err(|e| ResolveError::Upstream(format!("zoho desk: {e}")))?;
+                .timeout(Duration::from_secs(15));
+            if service == ZohoService::Desk {
+                request = request.header("orgId", &credentials.org_id);
+            }
+            let response = request.send().await.map_err(|e| ResolveError::Upstream(format!("{name}: {e}")))?;
             let status = response.status();
             if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
                 continue;
             }
-            let body = response.bytes().await.map_err(|e| ResolveError::Upstream(format!("zoho desk: {e}")))?;
-            if !status.is_success() {
-                return Err(ResolveError::Upstream(format!("zoho desk: GET {path}: {status}: {}", excerpt(&body))));
-            }
-            return serde_json::from_slice(&body).map_err(|e| ResolveError::Upstream(format!("zoho desk: {e}")));
+            let body = response.bytes().await.map_err(|e| ResolveError::Upstream(format!("{name}: {e}")))?;
+            return Ok((status, body.to_vec()));
         }
-        Err(ResolveError::Upstream("zoho desk: still unauthorized after refreshing the access token".into()))
+        Err(ResolveError::Upstream(format!("{name}: still unauthorized after refreshing the access token")))
+    }
+
+    /// GETs and decodes a Zoho API path. An empty answer (204) is None.
+    pub async fn get<T: serde::de::DeserializeOwned>(
+        &self,
+        credentials: &ZohoCredentials,
+        service: ZohoService,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Option<T>, ResolveError> {
+        let (status, body) = self.fetch(credentials, service, path, query).await?;
+        upstream_json(service, path, status, &body)
     }
 
     async fn access_token(&self, credentials: &ZohoCredentials, force: bool) -> Result<String, ResolveError> {
@@ -247,6 +286,24 @@ impl ZohoDesk {
         tokens.insert(key, (parsed.access_token.clone(), Instant::now() + Duration::from_secs(ttl - 60)));
         Ok(parsed.access_token)
     }
+}
+
+/// Decodes a Zoho answer, turning an error status into an error that quotes
+/// the start of the body.
+pub fn upstream_json<T: serde::de::DeserializeOwned>(
+    service: ZohoService,
+    path: &str,
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> Result<Option<T>, ResolveError> {
+    let name = service.name();
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(ResolveError::Upstream(format!("{name}: GET {path}: {status}: {}", excerpt(body))));
+    }
+    serde_json::from_slice(body).map(Some).map_err(|e| ResolveError::Upstream(format!("{name}: GET {path}: {e}")))
 }
 
 fn excerpt(body: &[u8]) -> String {

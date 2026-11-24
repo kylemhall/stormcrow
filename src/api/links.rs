@@ -2,11 +2,11 @@
 //! links and syncing Zoho work need.
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::api::field_defs;
@@ -50,7 +50,7 @@ pub async fn resolve_link(
     }))
 }
 
-async fn load_zoho(state: &SharedState, user_id: Uuid) -> AppResult<Option<ZohoCredentials>> {
+pub async fn load_zoho(state: &SharedState, user_id: Uuid) -> AppResult<Option<ZohoCredentials>> {
     let row: Option<(String, Vec<u8>, Vec<u8>)> =
         sqlx::query_as("SELECT key_id, nonce, ciphertext FROM zoho_credentials WHERE user_id = $1")
             .bind(user_id)
@@ -269,6 +269,48 @@ pub async fn test_zoho(State(state): State<SharedState>, user: CurrentUser) -> A
         None => Err(ResolveError::NotConfigured),
     };
     Ok(Json(ZohoTest { ok: result.is_ok(), error: result.err().map(|e| e.to_string()) }))
+}
+
+#[derive(Deserialize, IntoParams)]
+pub struct SyncQuery {
+    /// Sync now unless the last sync was under 30 seconds ago, rather than
+    /// waiting out the usual five minutes.
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ZohoSyncResult {
+    /// False when syncing is off or the last sync was too recent.
+    ran: bool,
+    created: u32,
+    updated: u32,
+    /// Tasks moved to Done because their Zoho item closed.
+    closed: u32,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_synced_at: Option<OffsetDateTime>,
+    last_error: Option<String>,
+}
+
+/// Brings your open Zoho Desk tickets and Projects tasks into your lists, if
+/// syncing is on and the last sync is old enough. Clients call this as they
+/// refresh, and reload the lists when anything changed.
+#[utoipa::path(post, path = "/zoho/sync", tag = "settings", params(SyncQuery), security(("session" = [])),
+    responses((status = 200, body = ZohoSyncResult)))]
+pub async fn sync_zoho(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Query(query): Query<SyncQuery>,
+) -> AppResult<Json<ZohoSyncResult>> {
+    let outcome = crate::zoho_sync::sync(&state, user.id, &user.email, query.force).await?;
+    Ok(Json(ZohoSyncResult {
+        ran: outcome.ran,
+        created: outcome.counts.created,
+        updated: outcome.counts.updated,
+        closed: outcome.counts.closed,
+        last_synced_at: outcome.finished_at,
+        last_error: outcome.error,
+    }))
 }
 
 #[cfg(test)]

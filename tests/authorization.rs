@@ -19,7 +19,7 @@ fn operations(task_id: &str, token_id: &str) -> Vec<(Method, String)> {
             out.push((method.to_uppercase().parse().unwrap(), path.clone()));
         }
     }
-    assert_eq!(out.len(), 24, "the API gained or lost an operation; check it is covered here");
+    assert_eq!(out.len(), 25, "the API gained or lost an operation; check it is covered here");
     out
 }
 
