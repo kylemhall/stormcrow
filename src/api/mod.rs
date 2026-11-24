@@ -22,6 +22,7 @@ pub fn router() -> OpenApiRouter<SharedState> {
         .routes(routes!(links::resolve_link))
         .routes(routes!(links::get_zoho, links::put_zoho, links::delete_zoho))
         .routes(routes!(links::test_zoho))
+        .routes(routes!(links::put_zoho_sync))
         .routes(routes!(submissions::list_people))
         .routes(routes!(submissions::create_submission))
         .routes(routes!(submissions::list_sent))

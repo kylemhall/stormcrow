@@ -71,8 +71,9 @@ pub fn slack_label(url: &str) -> Result<FieldValue, ResolveError> {
 pub const DEFAULT_ZOHO_ACCOUNTS_URL: &str = "https://accounts.zoho.com";
 pub const DEFAULT_ZOHO_DESK_URL: &str = "https://desk.zoho.com";
 pub const DEFAULT_ZOHO_ORG_ID: &str = "868351381";
+pub const DEFAULT_ZOHO_PROJECTS_URL: &str = "https://projects.zoho.com";
 
-/// One user's Zoho Desk API credentials. Stored encrypted.
+/// One user's Zoho API credentials, for Desk and Projects. Stored encrypted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZohoCredentials {
     pub client_id: String,
@@ -84,6 +85,11 @@ pub struct ZohoCredentials {
     pub desk_url: String,
     #[serde(default)]
     pub org_id: String,
+    #[serde(default)]
+    pub projects_url: String,
+    /// Empty means the only portal the person belongs to.
+    #[serde(default)]
+    pub portal_id: String,
 }
 
 impl ZohoCredentials {
@@ -96,6 +102,9 @@ impl ZohoCredentials {
         }
         if self.org_id.trim().is_empty() {
             self.org_id = DEFAULT_ZOHO_ORG_ID.into();
+        }
+        if self.projects_url.trim().is_empty() {
+            self.projects_url = DEFAULT_ZOHO_PROJECTS_URL.into();
         }
         self
     }
@@ -377,7 +386,7 @@ mod tests {
             refresh_token: "tok".into(),
             accounts_url: base.clone(),
             desk_url: base.clone(),
-            org_id: String::new(),
+            ..Default::default()
         };
         let zoho = ZohoDesk::new(reqwest::Client::new());
 

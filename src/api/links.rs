@@ -1,10 +1,11 @@
-//! Labelling pasted links, and the Zoho Desk credentials that labelling
-//! ticket links needs.
+//! Labelling pasted links, and the Zoho credentials that labelling ticket
+//! links and syncing Zoho work need.
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -73,29 +74,50 @@ pub struct ZohoSettings {
     accounts_url: String,
     desk_url: String,
     org_id: String,
+    projects_url: String,
+    portal_id: String,
+    /// Whether your open Zoho Desk tickets are synced to your lists.
+    desk_sync: bool,
+    /// Whether your open Zoho Projects tasks are synced to your lists.
+    projects_sync: bool,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_synced_at: Option<OffsetDateTime>,
+    /// What went wrong in the last sync, if anything.
+    last_error: Option<String>,
 }
 
-impl ZohoSettings {
-    fn from(credentials: Option<ZohoCredentials>) -> Self {
-        let credentials = credentials.unwrap_or_default();
-        let configured = credentials.is_complete();
-        let credentials = credentials.with_defaults();
-        ZohoSettings {
-            configured,
-            client_id: credentials.client_id,
-            accounts_url: credentials.accounts_url,
-            desk_url: credentials.desk_url,
-            org_id: credentials.org_id,
-        }
-    }
+async fn zoho_settings(state: &SharedState, user_id: Uuid) -> AppResult<ZohoSettings> {
+    let credentials = load_zoho(state, user_id).await?.unwrap_or_default();
+    let sync: Option<(bool, bool, Option<OffsetDateTime>, Option<String>)> = sqlx::query_as(
+        "SELECT desk_enabled, projects_enabled, finished_at, last_error FROM zoho_sync WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (desk_sync, projects_sync, last_synced_at, last_error) = sync.unwrap_or_default();
+    let configured = credentials.is_complete();
+    let credentials = credentials.with_defaults();
+    Ok(ZohoSettings {
+        configured,
+        client_id: credentials.client_id,
+        accounts_url: credentials.accounts_url,
+        desk_url: credentials.desk_url,
+        org_id: credentials.org_id,
+        projects_url: credentials.projects_url,
+        portal_id: credentials.portal_id,
+        desk_sync,
+        projects_sync,
+        last_synced_at,
+        last_error,
+    })
 }
 
-/// Your Zoho Desk settings. The client secret and refresh token are never
-/// sent back.
+/// Your Zoho settings. The client secret and refresh token are never sent
+/// back.
 #[utoipa::path(get, path = "/settings/zoho", tag = "settings", security(("session" = [])),
     responses((status = 200, body = ZohoSettings)))]
 pub async fn get_zoho(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<ZohoSettings>> {
-    Ok(Json(ZohoSettings::from(load_zoho(&state, user.id).await?)))
+    Ok(Json(zoho_settings(&state, user.id).await?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -109,6 +131,10 @@ pub struct ZohoInput {
     desk_url: String,
     #[serde(default)]
     org_id: String,
+    #[serde(default)]
+    projects_url: String,
+    #[serde(default)]
+    portal_id: String,
 }
 
 /// The server calls these URLs with the user's credentials, so they must be
@@ -126,7 +152,7 @@ fn is_zoho_url(url: &str) -> bool {
     })
 }
 
-/// Saves your Zoho Desk credentials, encrypted.
+/// Saves your Zoho credentials, encrypted.
 #[utoipa::path(put, path = "/settings/zoho", tag = "settings", request_body = ZohoInput, security(("session" = [])),
     responses((status = 200, body = ZohoSettings), (status = 400, body = ErrorBody)))]
 pub async fn put_zoho(
@@ -141,18 +167,24 @@ pub async fn put_zoho(
         accounts_url: input.accounts_url.trim().trim_end_matches('/').into(),
         desk_url: input.desk_url.trim().trim_end_matches('/').into(),
         org_id: input.org_id.trim().into(),
+        projects_url: input.projects_url.trim().trim_end_matches('/').into(),
+        portal_id: input.portal_id.trim().into(),
     }
     .with_defaults();
     if !credentials.is_complete() {
         return Err(AppError::BadRequest("client ID, client secret and refresh token are all required".into()));
     }
-    for url in [&credentials.accounts_url, &credentials.desk_url] {
+    if !credentials.portal_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::BadRequest("the Projects portal ID is a number".into()));
+    }
+    for url in [&credentials.accounts_url, &credentials.desk_url, &credentials.projects_url] {
         if !is_zoho_url(&format!("{url}/")) {
             return Err(AppError::BadRequest(format!("{url} is not a Zoho https address")));
         }
     }
     let plaintext = serde_json::to_vec(&credentials).map_err(anyhow::Error::from)?;
     let sealed = state.config.secret_box.seal(&plaintext, user.id.as_bytes());
+    let mut tx = state.pool.begin().await?;
     sqlx::query(
         "INSERT INTO zoho_credentials (user_id, key_id, nonce, ciphertext) VALUES ($1, $2, $3, $4)
          ON CONFLICT (user_id) DO UPDATE
@@ -162,17 +194,64 @@ pub async fn put_zoho(
     .bind(&sealed.key_id)
     .bind(&sealed.nonce)
     .bind(&sealed.ciphertext)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(Json(ZohoSettings::from(Some(credentials))))
+    forget_zoho_accounts(&mut tx, user.id).await?;
+    tx.commit().await?;
+    Ok(Json(zoho_settings(&state, user.id).await?))
 }
 
-/// Removes your Zoho Desk credentials.
+/// New credentials may belong to another Zoho account, so the ids the sync
+/// learned from the old ones are dropped, and the next sync may run at once.
+async fn forget_zoho_accounts(conn: &mut sqlx::PgConnection, user_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE zoho_sync SET desk_agent_id = NULL, projects_portal_id = NULL, projects_portal_url = NULL,
+                projects_zpuid = NULL, started_at = NULL, last_error = NULL
+          WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Removes your Zoho credentials. Tasks already synced stay on your lists.
 #[utoipa::path(delete, path = "/settings/zoho", tag = "settings", security(("session" = [])),
     responses((status = 204)))]
 pub async fn delete_zoho(State(state): State<SharedState>, user: CurrentUser) -> AppResult<StatusCode> {
-    sqlx::query("DELETE FROM zoho_credentials WHERE user_id = $1").bind(user.id).execute(&state.pool).await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM zoho_credentials WHERE user_id = $1").bind(user.id).execute(&mut *tx).await?;
+    forget_zoho_accounts(&mut tx, user.id).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ZohoSyncChoice {
+    desk: bool,
+    projects: bool,
+}
+
+/// Turns syncing your open Zoho Desk tickets and Projects tasks on or off.
+#[utoipa::path(put, path = "/settings/zoho/sync", tag = "settings", request_body = ZohoSyncChoice,
+    security(("session" = [])), responses((status = 200, body = ZohoSettings)))]
+pub async fn put_zoho_sync(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Json(input): Json<ZohoSyncChoice>,
+) -> AppResult<Json<ZohoSettings>> {
+    sqlx::query(
+        "INSERT INTO zoho_sync (user_id, desk_enabled, projects_enabled) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id) DO UPDATE
+            SET desk_enabled = EXCLUDED.desk_enabled, projects_enabled = EXCLUDED.projects_enabled,
+                started_at = NULL, last_error = NULL",
+    )
+    .bind(user.id)
+    .bind(input.desk)
+    .bind(input.projects)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(zoho_settings(&state, user.id).await?))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -181,7 +260,7 @@ pub struct ZohoTest {
     error: Option<String>,
 }
 
-/// Checks your saved Zoho Desk credentials by fetching a fresh access token.
+/// Checks your saved Zoho credentials by fetching a fresh access token.
 #[utoipa::path(post, path = "/settings/zoho/test", tag = "settings", security(("session" = [])),
     responses((status = 200, body = ZohoTest)))]
 pub async fn test_zoho(State(state): State<SharedState>, user: CurrentUser) -> AppResult<Json<ZohoTest>> {

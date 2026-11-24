@@ -345,7 +345,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Your Zoho Desk settings. The client secret and refresh token are never\nsent back.",
+        "summary": "Your Zoho settings. The client secret and refresh token are never sent\nback.",
         "operationId": "get_zoho",
         "responses": {
           "200": {
@@ -368,7 +368,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Saves your Zoho Desk credentials, encrypted.",
+        "summary": "Saves your Zoho credentials, encrypted.",
         "operationId": "put_zoho",
         "requestBody": {
           "content": {
@@ -410,10 +410,45 @@
         "tags": [
           "settings"
         ],
-        "summary": "Removes your Zoho Desk credentials.",
+        "summary": "Removes your Zoho credentials. Tasks already synced stay on your lists.",
         "operationId": "delete_zoho",
         "responses": {
           "204": {}
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/settings/zoho/sync": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Turns syncing your open Zoho Desk tickets and Projects tasks on or off.",
+        "operationId": "put_zoho_sync",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ZohoSyncChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZohoSettings"
+                }
+              }
+            }
+          }
         },
         "security": [
           {
@@ -427,7 +462,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Checks your saved Zoho Desk credentials by fetching a fresh access token.",
+        "summary": "Checks your saved Zoho credentials by fetching a fresh access token.",
         "operationId": "test_zoho",
         "responses": {
           "200": {
@@ -1715,6 +1750,12 @@
           },
           "org_id": {
             "type": "string"
+          },
+          "projects_url": {
+            "type": "string"
+          },
+          "portal_id": {
+            "type": "string"
           }
         }
       },
@@ -1725,7 +1766,11 @@
           "client_id",
           "accounts_url",
           "desk_url",
-          "org_id"
+          "org_id",
+          "projects_url",
+          "portal_id",
+          "desk_sync",
+          "projects_sync"
         ],
         "properties": {
           "configured": {
@@ -1742,6 +1787,49 @@
           },
           "org_id": {
             "type": "string"
+          },
+          "projects_url": {
+            "type": "string"
+          },
+          "portal_id": {
+            "type": "string"
+          },
+          "desk_sync": {
+            "type": "boolean",
+            "description": "Whether your open Zoho Desk tickets are synced to your lists."
+          },
+          "projects_sync": {
+            "type": "boolean",
+            "description": "Whether your open Zoho Projects tasks are synced to your lists."
+          },
+          "last_synced_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What went wrong in the last sync, if anything."
+          }
+        }
+      },
+      "ZohoSyncChoice": {
+        "type": "object",
+        "required": [
+          "desk",
+          "projects"
+        ],
+        "properties": {
+          "desk": {
+            "type": "boolean"
+          },
+          "projects": {
+            "type": "boolean"
           }
         }
       },

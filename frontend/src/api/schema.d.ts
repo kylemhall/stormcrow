@@ -142,15 +142,32 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Your Zoho Desk settings. The client secret and refresh token are never
-         *     sent back.
+         * Your Zoho settings. The client secret and refresh token are never sent
+         *     back.
          */
         get: operations["get_zoho"];
-        /** Saves your Zoho Desk credentials, encrypted. */
+        /** Saves your Zoho credentials, encrypted. */
         put: operations["put_zoho"];
         post?: never;
-        /** Removes your Zoho Desk credentials. */
+        /** Removes your Zoho credentials. Tasks already synced stay on your lists. */
         delete: operations["delete_zoho"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/zoho/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Turns syncing your open Zoho Desk tickets and Projects tasks on or off. */
+        put: operations["put_zoho_sync"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -165,7 +182,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Checks your saved Zoho Desk credentials by fetching a fresh access token. */
+        /** Checks your saved Zoho credentials by fetching a fresh access token. */
         post: operations["test_zoho"];
         delete?: never;
         options?: never;
@@ -554,6 +571,8 @@ export interface components {
             accounts_url?: string;
             desk_url?: string;
             org_id?: string;
+            projects_url?: string;
+            portal_id?: string;
         };
         ZohoSettings: {
             configured: boolean;
@@ -561,6 +580,20 @@ export interface components {
             accounts_url: string;
             desk_url: string;
             org_id: string;
+            projects_url: string;
+            portal_id: string;
+            /** @description Whether your open Zoho Desk tickets are synced to your lists. */
+            desk_sync: boolean;
+            /** @description Whether your open Zoho Projects tasks are synced to your lists. */
+            projects_sync: boolean;
+            /** Format: date-time */
+            last_synced_at?: string | null;
+            /** @description What went wrong in the last sync, if anything. */
+            last_error?: string | null;
+        };
+        ZohoSyncChoice: {
+            desk: boolean;
+            projects: boolean;
         };
         ZohoTest: {
             ok: boolean;
@@ -897,6 +930,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    put_zoho_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ZohoSyncChoice"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ZohoSettings"];
+                };
             };
         };
     };

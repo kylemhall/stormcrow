@@ -86,7 +86,10 @@ export function createFakeApi() {
       throw new Error('not used')
     },
     deleteToken: async () => void gate('deleteToken'),
-    getZoho: async () => (gate('getZoho'), { configured: false, client_id: '', accounts_url: '', desk_url: '', org_id: '' }),
+    getZoho: async () => (gate('getZoho'), {
+      configured: false, client_id: '', accounts_url: '', desk_url: '', org_id: '', projects_url: '', portal_id: '',
+      desk_sync: false, projects_sync: false,
+    }),
     putZoho: async () => {
       gate('putZoho')
       throw new Error('not used')
